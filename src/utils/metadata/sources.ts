@@ -40,11 +40,32 @@ export type CoreMetadataSources = {
 	equitiesCompanyRoutes: IEquitiesCompanyRoute[]
 }
 
+// When no API_KEY is configured (keyless local dev for external contributors), pro-gated
+// upstreams return 402/404. Allow those optional sources to degrade to an empty payload so the
+// metadata cache can still be generated from the public keyless sources. When an API_KEY is set
+// (production / team / staging), every source stays strict and a failure aborts the pull.
+const ALLOW_PARTIAL_METADATA = !process.env.API_KEY
+
 async function fetchNamedMetadataSource<T>(name: string, promise: Promise<T>): Promise<T> {
 	try {
 		return await promise
 	} catch (error) {
 		console.warn(`[dev:prepare] Metadata cache: ${name} failed: ${getErrorMessage(error)}`)
+		throw error
+	}
+}
+
+// Like fetchNamedMetadataSource, but tolerates failures in keyless dev by returning `fallback`
+// instead of rejecting the whole Promise.all. Still rethrows when an API_KEY is configured.
+async function fetchOptionalMetadataSource<T>(name: string, promise: Promise<T>, fallback: T): Promise<T> {
+	try {
+		return await promise
+	} catch (error) {
+		console.warn(`[dev:prepare] Metadata cache: ${name} failed: ${getErrorMessage(error)}`)
+		if (ALLOW_PARTIAL_METADATA) {
+			console.warn(`[dev:prepare] Metadata cache: using empty fallback for ${name} (no API_KEY)`)
+			return fallback
+		}
 		throw error
 	}
 }
@@ -89,41 +110,56 @@ export async function fetchCoreMetadataSources(): Promise<CoreMetadataSources> {
 			'chain categories API',
 			fetchMetadataJson<{ categories: string[] }>(`${coreApiBase}/chains2`)
 		),
-		fetchNamedMetadataSource('CEX metadata API', fetchMetadataJson<RawCexsResponse>(`${coreApiBase}/cexs?zz=16`)),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource('CEX metadata API', fetchMetadataJson<RawCexsResponse>(`${coreApiBase}/cexs?zz=16`), {
+			cexs: [],
+			cg_volume_cexs: []
+		}),
+		fetchOptionalMetadataSource(
 			'RWA metadata API',
-			fetchMetadataJson<IRWAList>(`${getMetadataUpstreamBase('rwa')}/list?zz=16`)
+			fetchMetadataJson<IRWAList>(`${getMetadataUpstreamBase('rwa')}/list?zz=16`),
+			{ canonicalMarketIds: [], platforms: [], chains: [], categories: [], assetGroups: [], idMap: {} }
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'RWA perps metadata API',
-			fetchMetadataJson<IRWAPerpsList>(`${getMetadataUpstreamBase('rwa-perps')}/list?zz=16`)
+			fetchMetadataJson<IRWAPerpsList>(`${getMetadataUpstreamBase('rwa-perps')}/list?zz=16`),
+			{ contracts: [], venues: [], categories: [], assetGroups: [], total: 0 }
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'token list API',
-			fetchMetadataJson<RawTokenListItem[]>(`${datasetsBase}/tokenlist/sorted.json?zz=16`)
+			fetchMetadataJson<RawTokenListItem[]>(`${datasetsBase}/tokenlist/sorted.json?zz=16`),
+			[]
 		),
-		fetchNamedMetadataSource('token directory API', fetchMetadataJson<TokenDirectory>(TOKEN_DIRECTORY_API)),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
+			'token directory API',
+			fetchMetadataJson<TokenDirectory>(TOKEN_DIRECTORY_API),
+			{} as TokenDirectory
+		),
+		fetchOptionalMetadataSource(
 			'liquidations metadata API',
-			fetchMetadataJson<RawAllLiquidationsResponse>(`${LIQUIDATIONS_SERVER_URL_V2}/all?zz=16`)
+			fetchMetadataJson<RawAllLiquidationsResponse>(`${LIQUIDATIONS_SERVER_URL_V2}/all?zz=16`),
+			{ data: {}, tokens: {}, validThresholds: [], timestamp: 0 }
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'bridges metadata API',
-			fetchMetadataJson<RawBridgesResponse>(`${bridgesBase}/bridges?includeChains=true`)
+			fetchMetadataJson<RawBridgesResponse>(`${bridgesBase}/bridges?includeChains=true`),
+			{ bridges: [], chains: [] }
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'emissions protocols API',
-			fetchEmissionsProtocolsList({ timeout: getMetadataFetchTimeoutMs() })
+			fetchEmissionsProtocolsList({ timeout: getMetadataFetchTimeoutMs() }),
+			[]
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'emissions supply metrics API',
-			fetchMetadataJson<ProtocolEmissionSupplyMetricsMap>(`${datasetsBase}/emissionsSupplyMetrics`)
+			fetchMetadataJson<ProtocolEmissionSupplyMetricsMap>(`${datasetsBase}/emissionsSupplyMetrics`),
+			{}
 		),
-		fetchNamedMetadataSource(
+		fetchOptionalMetadataSource(
 			'emissions API',
-			fetchMetadataJson<UnlockHistoricalPriceProtocol[]>(`${coreApiBase}/emissions`)
+			fetchMetadataJson<UnlockHistoricalPriceProtocol[]>(`${coreApiBase}/emissions`),
+			[]
 		),
-		fetchNamedMetadataSource('equities company routes API', fetchEquitiesCompanyRouteMetadata())
+		fetchOptionalMetadataSource('equities company routes API', fetchEquitiesCompanyRouteMetadata(), [])
 	])
 
 	return {

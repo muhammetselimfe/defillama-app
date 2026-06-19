@@ -159,17 +159,43 @@ export function buildStablecoinPeggedAssetSlugs(config: Record<string, string>):
 	return dedupeNonEmpty(assetSlugs)
 }
 
+// In keyless local dev (no API_KEY) some route-index upstreams are pro-gated and return 402.
+// Degrade each index to its empty fallback so the metadata cache can still build from the public
+// sources. With an API_KEY configured, failures rethrow and abort the pull.
+const ALLOW_PARTIAL_METADATA = !process.env.API_KEY
+
+async function buildRouteIndex<T>(name: string, build: () => Promise<T>, fallback: T): Promise<T> {
+	try {
+		return await build()
+	} catch (error) {
+		if (ALLOW_PARTIAL_METADATA) {
+			console.warn(`[dev:prepare] Metadata cache: ${name} route index failed; using empty fallback (no API_KEY)`)
+			return fallback
+		}
+		throw error
+	}
+}
+
 export async function fetchMetadataRouteIndexes(): Promise<RouteIndexesMetadata> {
 	const [narrativeCategories, oracleRoutes, digitalAssetTreasuryRoutes, stablecoinPeggedAssetSlugs] = await Promise.all(
 		[
-			(async () =>
-				buildNarrativeCategoriesMetadata(await fetchMetadataJson<ICategoryInfoApiItem[]>(CATEGORY_INFO_API)))(),
-			(async () => {
-				const metrics = await fetchOracleMetrics()
-				return buildOracleRoutesMetadata(metrics)
-			})(),
-			(async () => buildDigitalAssetTreasuryRoutesMetadata(await fetchDATInstitutions()))(),
-			(async () => buildStablecoinPeggedAssetSlugs(await fetchStablecoinPeggedConfigApi()))()
+			buildRouteIndex(
+				'narrative categories',
+				async () =>
+					buildNarrativeCategoriesMetadata(await fetchMetadataJson<ICategoryInfoApiItem[]>(CATEGORY_INFO_API)),
+				EMPTY_NARRATIVE_CATEGORIES
+			),
+			buildRouteIndex('oracle', async () => buildOracleRoutesMetadata(await fetchOracleMetrics()), EMPTY_ORACLE_ROUTES),
+			buildRouteIndex(
+				'digital asset treasury',
+				async () => buildDigitalAssetTreasuryRoutesMetadata(await fetchDATInstitutions()),
+				EMPTY_DIGITAL_ASSET_TREASURY_ROUTES
+			),
+			buildRouteIndex(
+				'stablecoin pegged assets',
+				async () => buildStablecoinPeggedAssetSlugs(await fetchStablecoinPeggedConfigApi()),
+				[] as string[]
+			)
 		]
 	)
 
